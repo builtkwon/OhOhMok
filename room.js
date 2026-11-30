@@ -49,7 +49,8 @@ function tmSid() {
 function tmBase(role, code) {
   return {role, code, me: tmSid(), name: TeamLogic.cleanName(document.getElementById('team-name').value) || 'Player',
     peer: null, conn: null, conns: {}, seen: {}, wipe: {}, until: {}, players: [], started: false, turn: null, result: null,
-    hostId: '', av: {}, offers: {draw: {}}, vote: null, avAt: {}, stones: '', rule: RULE, lastSeen: Date.now(), hb: null, tick: null, rejoin: null, migr: null, busy: false, joined: false, sig: '', ann: '', endShown: false};
+    hostId: '', av: {}, offers: {draw: {}}, vote: null, avAt: {}, stones: '', rule: RULE, lastSeen: Date.now(), hb: null, tick: null, rejoin: null, migr: null, busy: false, joined: false, sig: '', ann: '', endShown: false,
+    flipOff: false, eggUsed: false, egg: null, eggUI: null};
 }
 const tmMe = () => TM && TM.players.find(p => p.id === TM.me);
 const tmMyTeam = () => { const m = tmMe(); return m ? m.team : 1; };
@@ -94,7 +95,7 @@ function tmLeave() {
   if (!TM) return;
   const t = TM; tmClearLink(); TM = null;
   clearInterval(t.hb); clearInterval(t.tick); clearInterval(t.rejoin); clearTimeout(t.retry); clearTimeout(t.prune); clearTimeout(t.tkTimer);
-  Object.values(t.wipe).forEach(clearTimeout);
+  Object.values(t.wipe).forEach(clearTimeout); if (t.egg) clearTimeout(t.egg.timer);
   document.getElementById('team-banner').textContent = '';
   document.getElementById('conn-status').style.display = 'none';
   clearTimeout(t.vh && t.vh.timer); document.getElementById('vote-box').hidden = true;
@@ -111,7 +112,7 @@ function copyTeamCode() {
 function teamCreate(team) {
   tmLeave();
   TM = tmBase('host', generateCode());
-  TM.hostId = TM.me;
+  TM.hostId = TM.me; TM.flipOff = document.getElementById('team-noflip').checked;
   TM.players = [{id: TM.me, name: TM.name, team, online: true}];
   tmHookProfile(); if (TeamLogic.validAvatar(tmPhoto())) TM.av[TM.me] = tmPhoto();
   initBoard(); scores = {1: 0, 2: 0}; gameOver = false; updateScores();
@@ -162,6 +163,7 @@ function tmHostData(c, d) {
   else if (d.type === 'avatar') tmHostAvatar(id, d.src);
   else if (d.type === 'vote-start') tmHostVoteStart(id, d.kind);
   else if (d.type === 'vote-reply') tmHostVoteReply(id, d.ok === true);
+  else if (d.type === 'egg-tap' || d.type === 'egg-end') tmHostEggMsg(id, d);
 }
 function tmHostHello(c, d) {
   const id = d.id;
@@ -222,15 +224,19 @@ function tmAvatarOff(id) {
 function tmHostStart() {
   if (TM.started || !TeamLogic.canStart(TM.players).ok) return;
   initBoard(); gameOver = false;
-  TM.started = true; TM.result = null; TM.turn = {team: 1, n: {1: 0, 2: 0}}; TM.offers = {draw: {}};
+  TM.started = true; TM.result = null; TM.turn = {team: 1, n: {1: 0, 2: 0}}; TM.offers = {draw: {}}; TM.eggUsed = false;
   clockStart(TM.rule);
   tmBroadcast();
 }
 function tmHostMove(id, d) {
-  if (!TM.started || !TeamLogic.validMove(d, board, gameOver, TM.turn, TM.players, id)) return;
+  if (!TM.started || TM.egg || !TeamLogic.validMove(d, board, gameOver, TM.turn, TM.players, id)) return;
   const team = TM.turn.team;
   if (isForbidden(d.row, d.col, team)) return;
   if (!clockMove(team)) return tmHostTimeUp(team);
+  if (makesFive(d.row, d.col, team) && tmHostEggStart(team, d)) return; // the five waits for the table flip
+  tmHostPlace(team, d);
+}
+function tmHostPlace(team, d) {
   board[d.row][d.col] = team; seq.push([d.row, d.col]); lastPlaced = {row: d.row, col: d.col};
   const w = checkWin(d.row, d.col);
   if (w) { winningCells = w; gameOver = true; scores[team]++; TM.result = {winner: team, reason: 'five'}; }
@@ -277,7 +283,7 @@ function tmWipeFire(t) {
 let TM_VOTE_MS = 20000; // let: the e2e test shortens it
 function tmHostVoteStart(id, kind) {
   const p = TM.players.find(x => x.id === id);
-  if (!p || !TM.started || gameOver || TM.vh || (kind !== 'draw' && kind !== 'resign')) return; // draw: any turn
+  if (!p || !TM.started || gameOver || TM.vh || TM.egg || (kind !== 'draw' && kind !== 'resign')) return; // draw: any turn
   const ask = TeamLogic.voteAsk(TM.players, kind, p.team, [id]), used = TM.offers.draw[id] || 0;
   if (!ask) { // nobody of the other team online: it cannot agree
     const m = {type: 'vote', kind, from: id, cancelled: true, why: 'nofoe'};
@@ -357,7 +363,7 @@ function tmVoteReply(ok) {
 
 function tmSnap() {
   const cd = Object.keys(TM.until).map(t => ({team: +t, ms: Math.max(0, TM.until[t] - Date.now())}));
-  return {type: 'snap', hostId: TM.hostId, players: TM.players, started: TM.started, turn: TM.turn, board, scores, gameOver, lastPlaced, winningCells, seq, result: TM.result, cd, offers: TM.offers,
+  return {type: 'snap', hostId: TM.hostId, players: TM.players, started: TM.started, turn: TM.turn, board, scores, gameOver, lastPlaced, winningCells, seq, result: TM.result, cd, offers: TM.offers, flipOff: TM.flipOff, eggUsed: TM.eggUsed,
     rule: TM.rule, clock: CLK && TM.started ? {side: CLK.side, used: Date.now() - CLK.t0} : null};
 }
 function tmBroadcast() {
@@ -433,6 +439,7 @@ function tmGuestData(d) {
     return tmStones();
   }
   if (d.type === 'vote') return tmVoteView(d);
+  if (d.type === 'egg') { if (TM.joined) tmOnEgg(d); return; }
   if (d.type !== 'snap' || !TeamLogic.validSnap(d)) return;
   const first = !TM.joined;
   TM.joined = true; clearTimeout(TM.joinTimer);
@@ -447,6 +454,7 @@ function tmGuestData(d) {
   (Array.isArray(d.cd) ? d.cd : []).forEach(x => { if ((x.team === 1 || x.team === 2) && Number.isFinite(x.ms)) TM.until[x.team] = Date.now() + x.ms; });
   board = d.board; scores = {1: d.scores[1], 2: d.scores[2]}; gameOver = !!d.gameOver;
   TM.rule = TeamLogic.validRule(d.rule) ? d.rule : {k: 'n', main: 0};
+  TM.flipOff = d.flipOff === true; TM.eggUsed = d.eggUsed === true; // kept for a host takeover
   const k = d.clock;
   CLK = k && k.side && TeamLogic.validClock(k.side[1]) && TeamLogic.validClock(k.side[2]) && Number.isFinite(k.used) && k.used >= 0
     ? {rule: TM.rule, side: {1: k.side[1], 2: k.side[2]}, t0: Date.now() - k.used} : null;
@@ -615,7 +623,7 @@ function tmLobby() {
   const host = TM.role === 'host', online = TM.players.filter(p => p.online);
   document.getElementById('team-code-display').textContent = TM.code;
   document.getElementById('team-count').textContent = `${online.length}/${TeamLogic.MAX_PLAYERS}`;
-  document.getElementById('team-rule').textContent = ruleName(TM.rule);
+  document.getElementById('team-rule').textContent = ruleName(TM.rule) + (TM.flipOff ? ' · 상 엎기 없음' : '');
   for (const t of [1, 2]) {
     const ul = document.getElementById('tl' + t);
     ul.textContent = '';
