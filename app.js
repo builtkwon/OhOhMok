@@ -382,10 +382,11 @@ async function flipBack(wrap, rm) { // the board reassembles
 }
 function makesFive(r, c, p) { board[r][c] = p; const w = checkWin(r, c); board[r][c] = 0; return !!w; }
 
-// Easter egg: the boss is about to make five -> its stone blinks, "300번 내리쳐라!" + 3, 2, 1, then EGG_MS of taps anywhere.
+// Easter egg: the boss is about to make five -> its stone blinks, "300번 내리쳐라!" (PC 100번) + 3, 2, 1, then EGG_MS of taps anywhere.
 // EGG_TAPS taps = I flip the table: game void (score unchanged, learned as the boss's win), new game with the same colours.
 // Fewer = the boss laughs and plays the five. Once per AI match (reset in selectColor), boss only.
-const EGG_TAPS = 300, EGG_MS = 10000;
+document.addEventListener('gesturestart', e => e.preventDefault()); // iOS Safari ignores user-scalable=no for pinch zoom
+const EGG_PC = matchMedia('(pointer: fine)').matches, EGG_TAPS = EGG_PC ? 100 : 300, EGG_MS = 10000; // PC (mouse or Space) 100, touch 300
 let eggUsed = false;
 const pause = (ms) => new Promise(r => setTimeout(r, ms));
 async function bossEgg(move) {
@@ -410,7 +411,7 @@ async function bossEgg(move) {
   bar.style.transition = rm ? 'none' : 'width 1s ease-out';
   requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = '100%'; }));
   await hold(1000);
-  if (!quit) sub.textContent = matchMedia('(pointer: fine)').matches ? '클릭하거나 스페이스바를 누르세요!' : '바둑판을 탭하세요!'; // PC: mouse clicks and Space both count
+  if (!quit) sub.textContent = EGG_PC ? '클릭하거나 스페이스바를 누르세요!' : '바둑판을 탭하세요!'; // PC: mouse clicks and Space both count
   for (const n of [3, 2, 1]) { if (quit) break; num.textContent = n; await hold(1000); }
   bar.style.transition = 'none';
   let taps = 0;
@@ -518,8 +519,8 @@ function offerDraw(){
   if(gameMode==='team')return tmVoteStart('draw');
   aiOffers++;
   const boss=aiLevel==='boss';
-  // AI (boss too) takes the draw only when it has no open window with 3+ of its stones
-  if(TeamLogic.bestWindow(board,aiPlayer)>2){updateTurn();return voteNote(boss?aiName()+'가 무승부를 거절했습니다 — 끝까지 둬라!':'AI가 무승부를 거절했습니다 — 게임이 계속됩니다!');}
+  // AI takes the draw only when it has no open window with 3+ of its stones; the boss only when nobody can make five any more
+  if(boss?!TeamLogic.noMoves(board):TeamLogic.bestWindow(board,aiPlayer)>2){updateTurn();return voteNote(boss?aiName()+'가 무승부를 거절했습니다 — 끝까지 둬라!':'AI가 무승부를 거절했습니다 — 게임이 계속됩니다!');}
   gameOver=true; aiLearn(0); updateTurn(); clockDraw();
   showDrawOverlay(boss?`${aiName()}: "더 이상 수가 안 보이나 보군." — 합의 무승부`:`합의 무승부 (${aiName()} 수락)`);
 }
