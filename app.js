@@ -143,7 +143,7 @@ function selectColor(color) {
   aiMemLoad();
   updateBadges();
   gameOver = false;
-  aiThinking = false; flipUsed = rage = eggUsed = false; // boss flip and my flip (egg): once per AI match each
+  aiThinking = false; flipUsed = rage = false; // boss flip: once per AI match
   currentPlayer = 1;
   document.getElementById('conn-status').style.display = 'none';
   initBoard();
@@ -343,7 +343,6 @@ function doAiMove() {
     aiThinking = false; setAiThinking(false);
     if (gameOver) return; // resigned while the AI was thinking
     if (move && move.doomed && aiLevel === 'boss' && !flipUsed) return flipTable();
-    if (move && aiLevel === 'boss' && !eggUsed && makesFive(move.row, move.col, aiPlayer)) return bossEgg(move);
     if (move) doPlaceStone(move.row, move.col, false);
   }, 80);
 }
@@ -382,74 +381,123 @@ async function flipBack(wrap, rm) { // the board reassembles
 }
 function makesFive(r, c, p) { board[r][c] = p; const w = checkWin(r, c); board[r][c] = 0; return !!w; }
 
-// Easter egg: the boss is about to make five -> its stone blinks, "300번 내리쳐라!" (PC 100번) + 3, 2, 1, then EGG_MS of taps anywhere.
-// EGG_TAPS taps = I flip the table: game void (score unchanged, learned as the boss's win), new game with the same colours.
-// Fewer = the boss laughs and plays the five. Once per AI match (reset in selectColor), boss only.
+// Table flip (rooms, unless the room was made with "상 엎기 없음"): a move that would make five first blinks, and the
+// losing team's next player gets "300번 내리쳐라!" (PC 100번) + 3, 2, 1, then EGG_MS of taps anywhere.
+// EGG_TAPS taps = the table flips: game void (score unchanged), new game with the same teams. Fewer (or 포기하기) = the five stands.
+// Once per game: the replayed game after a flip has none either (TM.eggUsed resets when the host starts from the lobby).
 document.addEventListener('gesturestart', e => e.preventDefault()); // iOS Safari ignores user-scalable=no for pinch zoom
-const EGG_PC = matchMedia('(pointer: fine)').matches, EGG_TAPS = EGG_PC ? 100 : 300, EGG_MS = 10000; // PC (mouse or Space) 100, touch 300
-let eggUsed = false;
+const EGG_PC = matchMedia('(pointer: fine)').matches, EGG_TAPS = EGG_PC ? 100 : 300, EGG_MS = 10000; // PC (mouse or Space) 100, touch 300; each tapper's own device
+const EGG_HOST_MS = 17000; // host gives up on a silent tapper: 1 s fill + 3 s countdown + EGG_MS + slack
 const pause = (ms) => new Promise(r => setTimeout(r, ms));
-async function bossEgg(move) {
-  eggUsed = aiThinking = flipping = true; updateTurn(); // updateTurn: disables draw / resign
-  const B = board, wrap = document.querySelector('.board-wrap'), rm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const blink = addStoneElement(move.row, move.col, aiPlayer, false, false); blink.classList.add('egg-blink');
+// host: called from tmHostMove before a five is placed; false = no flip, place it
+function tmHostEggStart(team, d) {
+  if (TM.flipOff || TM.eggUsed) return false;
+  const tapper = TeamLogic.mover(TM.players, TeamLogic.advance(TM.turn));
+  if (!tapper || !tapper.online) return false;
+  clockStop(); TM.eggUsed = true; tmBroadcast(); // guests' clocks stop too
+  TM.egg = {team, row: d.row, col: d.col, tapper: tapper.id, timer: setTimeout(() => tmHostEggEnd(false), EGG_HOST_MS)};
+  tmEggSend({type: 'egg', phase: 'start', row: d.row, col: d.col, team, tapper: tapper.id});
+  return true;
+}
+function tmHostEggMsg(id, d) {
+  const e = TM.egg;
+  if (!e || id !== e.tapper) return;
+  if (d.type === 'egg-tap' && Number.isFinite(d.left)) tmEggSend({type: 'egg', phase: 'prog', left: Math.min(1, Math.max(0, d.left))});
+  else if (d.type === 'egg-end') tmHostEggEnd(d.ok === true);
+}
+function tmHostEggEnd(ok) {
+  const e = TM && TM.egg;
+  if (!e) return;
+  clearTimeout(e.timer); TM.egg = null;
+  tmEggSend({type: 'egg', phase: 'end', ok});
+  setTimeout(() => { // after the clients' flip / laugh
+    if (!TM || TM.role !== 'host' || !TM.started || gameOver) return;
+    if (ok) { initBoard(); TM.result = null; TM.turn = {team: 1, n: {1: 0, 2: 0}}; TM.offers = {draw: {}}; clockStart(TM.rule); tmUpdateWipe(); tmBroadcast(); }
+    else tmHostPlace(e.team, e);
+  }, ok ? 1900 : 1800);
+}
+function tmEggSend(m) {
+  for (const id of Object.keys(TM.conns)) { try { TM.conns[id].send(m); } catch (e) {} }
+  tmOnEgg(m);
+}
+function tmEggUp(m) { if (TM.role === 'host') tmHostEggMsg(TM.me, m); else tmSend(m); }
+// everyone
+function tmOnEgg(d) {
+  const E = TM.eggUI;
+  if (d.phase === 'start') {
+    if (E || !Number.isInteger(d.row) || !Number.isInteger(d.col) || d.row < 0 || d.row >= BOARD_SIZE || d.col < 0 || d.col >= BOARD_SIZE || (d.team !== 1 && d.team !== 2) || typeof d.tapper !== 'string') return;
+    tmEggRun(d);
+  } else if (!E) return;
+  else if (d.phase === 'prog' && !E.me && Number.isFinite(d.left)) E.bar.style.width = (100 * Math.min(1, Math.max(0, d.left))) + '%';
+  else if (d.phase === 'end') E.end = {ok: d.ok === true};
+}
+async function tmEggRun(d) {
+  const T = TM, me = d.tapper === TM.me, who = (TM.players.find(p => p.id === d.tapper) || {}).name || '상대';
+  const live = () => TM === T && gameMode === 'team';
+  const wrap = document.querySelector('.board-wrap'), rm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const blink = addStoneElement(d.row, d.col, d.team, false, false); blink.classList.add('egg-blink');
   const ui = document.body.appendChild(document.createElement('div'));
   ui.className = 'egg'; ui.setAttribute('role', 'alert');
-  ui.innerHTML = `<div class="egg-box"><div>${EGG_TAPS}번 내리쳐라!</div><div class="egg-bar"><i></i></div><div class="egg-sub"></div><div class="egg-num"></div></div><button type="button" class="egg-quit">포기하기</button>`;
+  ui.innerHTML = `<div class="egg-box"><div></div><div class="egg-bar"><i></i></div><div class="egg-sub"></div><div class="egg-num"></div></div>`;
+  ui.querySelector('.egg-box div').textContent = me ? `${EGG_TAPS}번 내리쳐라!` : `${who}님이 상을 엎으려 합니다!`;
   const num = ui.querySelector('.egg-num'), sub = ui.querySelector('.egg-sub'), bar = ui.querySelector('.egg-bar i'), box = ui.querySelector('.egg-box');
-  announce(`${aiName()}가 이기기 직전입니다. 10초 안에 화면을 ${EGG_TAPS}번 두드리면 상을 엎을 수 있습니다`);
-  let quit = false; // 포기하기 (or Escape): straight to the boss's laugh
-  const qb = ui.querySelector('.egg-quit');
-  qb.addEventListener('pointerdown', (e) => e.stopPropagation()); // not a tap
-  qb.addEventListener('touchstart', (e) => e.stopPropagation());
-  qb.addEventListener('click', () => { quit = true; });
-  const hold = async (ms) => { const t = performance.now() + ms; while (!quit && performance.now() < t) await pause(50); }; // a pause 포기하기 cuts short
-  const esc = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); quit = true; } };
-  document.addEventListener('keydown', esc, true);
+  const E = TM.eggUI = {me, bar, end: null};
+  announce(me ? `상대가 이기기 직전입니다. 10초 안에 화면을 ${EGG_TAPS}번 두드리면 상을 엎을 수 있습니다` : `${who}님이 상을 엎으려 합니다`);
+  let quit = false, qb = null, esc = null; // 포기하기 (or Escape): straight to the end
+  if (me) {
+    qb = ui.appendChild(document.createElement('button')); qb.type = 'button'; qb.className = 'egg-quit'; qb.textContent = '포기하기';
+    qb.addEventListener('pointerdown', (e) => e.stopPropagation()); // not a tap
+    qb.addEventListener('touchstart', (e) => e.stopPropagation());
+    qb.addEventListener('click', () => { quit = true; });
+    esc = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); quit = true; } };
+    document.addEventListener('keydown', esc, true);
+  }
+  const stop = () => quit || E.end || !live();
+  const hold = async (ms) => { const t = performance.now() + ms; while (!stop() && performance.now() < t) await pause(50); }; // a pause 포기하기 / the end cuts short
   ui.addEventListener('touchstart', (e) => e.preventDefault(), {passive: false}); // no zoom / scroll while tapping
-  // gauge fills in 1 s, then "바둑판을 탭하세요!" + 3, 2, 1; each tap then drains it, with a 10 s timer
+  // gauge fills in 1 s, then 3, 2, 1; the tapper's taps then drain it (others see the tapper's progress), with a 10 s timer
   bar.style.transition = rm ? 'none' : 'width 1s ease-out';
   requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = '100%'; }));
   await hold(1000);
-  if (!quit) sub.textContent = EGG_PC ? '클릭하거나 스페이스바를 누르세요!' : '바둑판을 탭하세요!'; // PC: mouse clicks and Space both count
-  for (const n of [3, 2, 1]) { if (quit) break; num.textContent = n; await hold(1000); }
+  if (!stop()) sub.textContent = !me ? `${who}님이 내리치는 중!` : EGG_PC ? '클릭하거나 스페이스바를 누르세요!' : '바둑판을 탭하세요!'; // PC: mouse clicks and Space both count
+  for (const n of [3, 2, 1]) { if (stop()) break; num.textContent = n; await hold(1000); }
   bar.style.transition = 'none';
-  let taps = 0;
-  const hit = () => { if (taps < EGG_TAPS) taps++; bar.style.width = (100 * (EGG_TAPS - taps) / EGG_TAPS) + '%'; if (!rm) wrap.animate([{transform: `translate(${rnd(4)}px,${rnd(4)}px)`}, {transform: 'none'}], {duration: 80}); };
-  const key = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (e.type === 'keydown' && !e.repeat) hit(); } }; // held key = 1; never reaches a focused button
-  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-  ui.addEventListener('pointerdown', hit); document.addEventListener('keydown', key, true); document.addEventListener('keyup', key, true);
   const end = performance.now() + EGG_MS;
-  while (!quit && taps < EGG_TAPS && performance.now() < end && board === B && gameMode === 'ai') {
-    num.textContent = `${Math.ceil((end - performance.now()) / 1000)}초`;
-    await pause(50);
-  }
-  ui.removeEventListener('pointerdown', hit); document.removeEventListener('keydown', key, true); document.removeEventListener('keyup', key, true); document.removeEventListener('keydown', esc, true); qb.remove();
-  if (board !== B || gameMode !== 'ai') { ui.remove(); flipping = false; return; } // player left mid-egg
+  if (me) {
+    let taps = 0, sent = -1, at = 0;
+    const hit = () => { if (taps < EGG_TAPS) taps++; bar.style.width = (100 * (EGG_TAPS - taps) / EGG_TAPS) + '%'; if (!rm) wrap.animate([{transform: `translate(${rnd(4)}px,${rnd(4)}px)`}, {transform: 'none'}], {duration: 80}); };
+    const key = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (e.type === 'keydown' && !e.repeat) hit(); } }; // held key = 1; never reaches a focused button
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    if (!stop()) { ui.addEventListener('pointerdown', hit); document.addEventListener('keydown', key, true); document.addEventListener('keyup', key, true); }
+    while (!stop() && taps < EGG_TAPS && performance.now() < end) {
+      num.textContent = `${Math.ceil((end - performance.now()) / 1000)}초`;
+      if (taps !== sent && performance.now() - at > 150) { sent = taps; at = performance.now(); tmEggUp({type: 'egg-tap', left: (EGG_TAPS - taps) / EGG_TAPS}); }
+      await pause(50);
+    }
+    ui.removeEventListener('pointerdown', hit); document.removeEventListener('keydown', key, true); document.removeEventListener('keyup', key, true);
+    if (live() && !E.end) tmEggUp({type: 'egg-end', ok: taps >= EGG_TAPS});
+  } else while (!stop() && performance.now() < end) { num.textContent = `${Math.ceil((end - performance.now()) / 1000)}초`; await pause(50); }
+  if (esc) document.removeEventListener('keydown', esc, true);
+  if (qb) qb.remove();
+  const wait = performance.now() + 8000; // the host's answer
+  while (live() && !E.end && performance.now() < wait) await pause(50);
   blink.remove();
-  if (taps >= EGG_TAPS) {
+  if (!live() || !E.end) { ui.remove(); if (TM === T) TM.eggUI = null; return; }
+  num.textContent = '';
+  if (E.end.ok) {
     box.innerHTML = '<div>상 엎어!! ┻━┻︵ヽ(`Д´)ﾉ︵ ┻━┻</div>';
-    announce('상을 엎었습니다. 이번 판은 무효, 같은 조건으로 새 판을 시작합니다');
-    aiHist.push({p: aiPlayer, row: move.row, col: move.col, key: GomokuAI.posKey(board, aiPlayer)});
-    aiLearn(aiPlayer); // learned as the boss's win: he had it
+    announce('상을 엎었습니다. 이번 판은 무효, 같은 팀으로 새 판을 시작합니다');
     await flipAway(wrap, rm);
-    ui.remove();
-    if (board !== B || gameMode !== 'ai') { flipping = false; wrap.getAnimations().forEach(a => a.cancel()); return; }
-    gameOver = false; currentPlayer = 1;
-    initBoard(); clockStart(RULE); updateTurn();
+    ui.remove(); TM.eggUI = null;
+    if (!live()) { wrap.getAnimations().forEach(a => a.cancel()); return; }
+    await pause(200); // the host's new-game snapshot
     await flipBack(wrap, rm);
-    aiThinking = flipping = false; updateTurn();
-    if (aiPlayer === 1) setTimeout(doAiMove, 300);
     return;
   }
-  box.innerHTML = '<div>힘이 부족하구나!ㅋ</div><img src="img/wonjun-win.jpg" alt="">';
-  announce(`실패했습니다. ${aiName()}가 비웃습니다`);
+  box.innerHTML = '<div>힘이 부족하구나!ㅋ</div>';
+  announce('상 엎기에 실패했습니다');
   await pause(1800);
-  ui.remove();
-  flipping = false;
-  if (board !== B || gameMode !== 'ai') return;
-  aiThinking = false;
-  doPlaceStone(move.row, move.col, false);
+  ui.remove(); if (TM === T) TM.eggUI = null;
 }
 
 function setAiThinking(on) {
@@ -656,7 +704,7 @@ clickCanvas.addEventListener('keydown', (e) => {
 const TAP_GRACE = 200;
 function boardTap(e) {
   if (gameOver) { if (orderOk && seq.length) stonesLayer.classList.toggle('show-order'); return false; }
-  return !aiThinking && e.timeStamp >= turnAt + TAP_GRACE;
+  return !aiThinking && !(TM && TM.eggUI) && e.timeStamp >= turnAt + TAP_GRACE;
 }
 clickCanvas.addEventListener('click',(e)=>{
   if(!boardTap(e))return;
