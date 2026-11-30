@@ -380,6 +380,7 @@
   /* boss easter egg: "300번 내리쳐라!" (bossEgg) */
   .stone.egg-blink { animation: eggBlink 0.5s steps(2, jump-none) infinite; }
   @keyframes eggBlink { 50% { opacity: 0.15; } }
+  html { touch-action: manipulation; } /* no double-tap zoom (fast tapping got the page stuck zoomed in) */
   .egg { position: fixed; inset: 0; z-index: 60; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; background: rgba(0,0,0,0.25); display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; }
   .egg-box { text-align: center; color: #fff; font: 700 28px/1.2 var(--font-sans); text-shadow: 0 0 12px #c0392b, 0 2px 6px #000; pointer-events: none; }
   .egg-bar { width: min(80vw, 420px); height: 22px; margin: 14px auto 8px; border: 2px solid #fff; border-radius: 12px; overflow: hidden; background: rgba(0,0,0,0.5); }
